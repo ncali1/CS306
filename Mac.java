@@ -1,6 +1,7 @@
 
 
 import java.security.Key;
+import java.security.MessageDigest;
 import java.util.Arrays;
 
 // Implement this class
@@ -30,24 +31,29 @@ public class Mac extends MacSkeleton {
     public byte[] mac(byte[] message, Key key) {
        int blockSize = getBlockSize();
        byte[] m = pad(message, blockSize);
-       byte[] tag = new byte[m.length];
-       byte[] y = new byte[blockSize];
-       for (int i = 0; i < m.length; i += blockSize) {
-    	   byte[] temp = new byte[blockSize];
-    	   for (int j =0; j < blockSize; j++) {
-    		   temp = Arrays.copyOfRange(m, i, i+blockSize);
-    	   }
-    	   byte[] x = xor(temp, y);
-    	   try {
-    		   y = encryptBlock(x, key);
-    	   } catch (Exception e) {
-    		   e.printStackTrace();
-    	   }
-    	   for (int j = 0; j < blockSize; j++) {
-    		   m[i+j] = temp[j];
-    	   }
-    
-       }return tag;
+
+       // Plain CBC-MAC is only secure for fixed-length messages: given tags for
+       // two messages, an attacker can forge a tag for their concatenation.
+       // Prepending the message length as the first block fixes that.
+       byte[] lengthBlock = new byte[blockSize];
+       long len = message.length;
+       for (int j = 0; j < 8; j++) {
+           lengthBlock[blockSize - 1 - j] = (byte) (len >>> (8 * j));
+       }
+
+       byte[] y = new byte[blockSize]; // CBC-MAC uses a fixed all-zero IV
+       try {
+           y = encryptBlock(xor(lengthBlock, y), key);
+           for (int i = 0; i < m.length; i += blockSize) {
+               byte[] block = Arrays.copyOfRange(m, i, i + blockSize);
+               y = encryptBlock(xor(block, y), key);
+           }
+       } catch (Exception e) {
+           // Never hand back a partial tag: fail loudly instead
+           throw new IllegalStateException("Block encryption failed", e);
+       }
+       // The tag is the output of the last block encryption
+       return y;
     }
     /**
      * Authenticates a message/tag pair with a key.  Returns true if the pair
@@ -57,7 +63,11 @@ public class Mac extends MacSkeleton {
      * @param key       secret key to authenticate the tag with
      */
     public boolean verify(byte[] message, byte[] tag, Key key) {
-    	return Arrays.equals(mac(message,key),tag);
+        if (tag == null) {
+            return false;
+        }
+        // Constant-time comparison so the check does not leak how many bytes matched
+        return MessageDigest.isEqual(mac(message, key), tag);
     }
 }
 
